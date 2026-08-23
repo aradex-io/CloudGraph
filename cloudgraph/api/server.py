@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import posixpath
 
 from flask import Flask, Response, jsonify, request, g
-from neo4j import GraphDatabase
+from neo4j import GraphDatabase, READ_ACCESS
 
 # Type alias for Flask responses
 FlaskResponse = Union[Response, Tuple[Response, int], Tuple[Dict[str, Any], int]]
@@ -36,8 +36,29 @@ ALLOWED_ORIGINS = os.environ.get(
 SAFE_CYPHER_PATTERNS = [
     re.compile(r'^\s*MATCH\s+.*RETURN\s+', re.IGNORECASE | re.DOTALL),
     re.compile(r'^\s*CALL\s+db\.\w+', re.IGNORECASE),
-    re.compile(r'^\s*CALL\s+apoc\.\w+', re.IGNORECASE),
 ]
+
+# Read-only APOC procedure namespaces explicitly permitted. Write-capable APOC
+# procedures (apoc.create/merge/refactor/periodic/trigger/atomic/load/import/
+# export/schema.assert/nodes.link/cypher.runWrite/...) carry no blacklisted
+# Cypher keyword and would otherwise slip past DANGEROUS_CYPHER_KEYWORDS through
+# a blanket ``apoc.\w+`` allow. Queries also run in READ access mode (see the
+# /query handler), so this list is defense-in-depth, not the sole boundary.
+SAFE_APOC_PREFIXES = (
+    "meta", "help", "version", "coll", "text", "map", "convert",
+    "path", "node", "rel", "label", "algo", "neighbors",
+    "number", "temporal", "date", "schema.nodes", "schema.relationships",
+)
+APOC_CALL_PATTERN = re.compile(r'^\s*CALL\s+apoc\.([\w.]+)', re.IGNORECASE)
+
+
+def _apoc_is_read_only(proc: str) -> bool:
+    """Return True if an ``apoc.<proc>`` call is on the read-only allow-list."""
+    proc = proc.lower()
+    for prefix in SAFE_APOC_PREFIXES:
+        if proc == prefix or proc.startswith(prefix + "."):
+            return True
+    return False
 
 # Dangerous keywords that should never appear in queries (even in whitelisted patterns)
 DANGEROUS_CYPHER_KEYWORDS = re.compile(
@@ -70,6 +91,11 @@ def validate_cypher_query(query: str) -> bool:
     # First check for dangerous keywords - these are never allowed
     if DANGEROUS_CYPHER_KEYWORDS.search(cleaned):
         return False
+
+    # APOC procedures: allow only explicitly listed read-only namespaces.
+    apoc_match = APOC_CALL_PATTERN.match(cleaned)
+    if apoc_match:
+        return _apoc_is_read_only(apoc_match.group(1))
 
     # Check against whitelist patterns
     for pattern in SAFE_CYPHER_PATTERNS:
@@ -326,7 +352,9 @@ def create_app(
             }), 403
 
         try:
-            with driver.session() as session:
+            # Read access mode makes Neo4j reject any write at the DB level,
+            # even if a write slipped past validate_cypher_query. (R-12)
+            with driver.session(default_access_mode=READ_ACCESS) as session:
                 # Append LIMIT if not present (use parameterized query)
                 cypher_upper = cypher.upper()
                 if "LIMIT" not in cypher_upper:
