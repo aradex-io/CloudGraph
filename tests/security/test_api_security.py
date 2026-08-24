@@ -218,6 +218,23 @@ class TestCypherInjectionPrevention:
         )
         assert response.status_code == 200
 
+    def test_blocks_apoc_write_procedures(self, test_client, mock_driver):
+        """R-12: write-capable APOC procedures must be rejected (403)."""
+        for cypher in [
+            "CALL apoc.create.node(['L'], {})",
+            "CALL apoc.merge.node(['L'], {id: 1})",
+            "CALL apoc.refactor.cloneNodes([])",
+            "CALL apoc.periodic.iterate('MATCH (n) RETURN n', 'DELETE n', {})",
+            "CALL apoc.schema.assert({}, {})",
+            "CALL apoc.nodes.link([], 'REL')",
+        ]:
+            response = test_client.post(
+                "/query",
+                data=json.dumps({"cypher": cypher}),
+                content_type="application/json",
+            )
+            assert response.status_code == 403, f"should block: {cypher}"
+
 
 class TestAuthenticationBypass:
     """Tests for authentication bypass prevention."""

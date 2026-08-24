@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,8 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 import jwt
 from flask import request, jsonify, g, current_app
+
+logger = logging.getLogger(__name__)
 
 
 # Default settings
@@ -123,8 +126,34 @@ class AuthConfig:
 
     @classmethod
     def from_env(cls) -> "AuthConfig":
-        """Create config from environment variables."""
+        """Create config from environment variables.
+
+        Fails closed (R-13): if authentication is enabled but no JWT secret is
+        configured, this raises rather than silently generating an ephemeral
+        secret. An ephemeral secret breaks multi-worker deployments (each worker
+        signs with a different key) and invalidates every issued token on
+        restart, so refusing to start is the safe behavior.
+        """
         enabled = os.environ.get("CLOUDGRAPH_AUTH_ENABLED", "true").lower() == "true"
+        jwt_secret = os.environ.get("CLOUDGRAPH_JWT_SECRET")
+
+        if enabled and not jwt_secret:
+            raise RuntimeError(
+                "Authentication is enabled (CLOUDGRAPH_AUTH_ENABLED=true) but "
+                "CLOUDGRAPH_JWT_SECRET is not set. Set a strong secret "
+                "(>=32 characters), or explicitly disable auth with "
+                "CLOUDGRAPH_AUTH_ENABLED=false for development."
+            )
+        if jwt_secret and len(jwt_secret) < 32:
+            logger.warning(
+                "CLOUDGRAPH_JWT_SECRET is shorter than the recommended 32 "
+                "characters; use a longer, random secret in production."
+            )
+
+        try:
+            jwt_expiry = int(os.environ.get("CLOUDGRAPH_JWT_EXPIRY", str(DEFAULT_JWT_EXPIRY)))
+        except (TypeError, ValueError):
+            jwt_expiry = DEFAULT_JWT_EXPIRY
 
         # Load API keys from environment (comma-separated name:hash pairs)
         api_keys = {}
@@ -138,7 +167,8 @@ class AuthConfig:
         return cls(
             enabled=enabled,
             api_keys=api_keys,
-            jwt_secret=os.environ.get("CLOUDGRAPH_JWT_SECRET"),
+            jwt_secret=jwt_secret,
+            jwt_expiry=jwt_expiry,
             allow_anonymous_health=os.environ.get("CLOUDGRAPH_ALLOW_ANON_HEALTH", "true").lower() == "true",
             allow_anonymous_read=os.environ.get("CLOUDGRAPH_ALLOW_ANON_READ", "false").lower() == "true",
         )

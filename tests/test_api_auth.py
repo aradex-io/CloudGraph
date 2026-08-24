@@ -213,9 +213,27 @@ class TestAuthConfig:
         """Test AuthConfig from environment with empty API keys."""
         with patch.dict("os.environ", {
             "CLOUDGRAPH_API_KEYS": "",
+            # A secret is required whenever auth is enabled (the default). (R-13)
+            "CLOUDGRAPH_JWT_SECRET": "x" * 32,
         }, clear=True):
             config = AuthConfig.from_env()
             assert config.api_keys == {}
+
+    def test_auth_config_from_env_fails_closed_without_secret(self):
+        """R-13: auth enabled without a JWT secret must refuse to start."""
+        with patch.dict("os.environ", {
+            "CLOUDGRAPH_AUTH_ENABLED": "true",
+        }, clear=True), pytest.raises(RuntimeError, match="CLOUDGRAPH_JWT_SECRET"):
+            AuthConfig.from_env()
+
+    def test_auth_config_from_env_disabled_allows_missing_secret(self):
+        """R-13: with auth disabled, a missing secret is acceptable (dev mode)."""
+        with patch.dict("os.environ", {
+            "CLOUDGRAPH_AUTH_ENABLED": "false",
+        }, clear=True):
+            config = AuthConfig.from_env()
+            assert config.enabled is False
+            assert config.jwt_secret  # ephemeral secret is fine when auth is off
 
 
 class TestAuthenticateRequest:
